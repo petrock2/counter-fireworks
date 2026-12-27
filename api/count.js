@@ -36,6 +36,10 @@ module.exports = async (req, res) => {
     if (req.method === 'POST') {
       const b = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
       if (b.clear === true) {
+        // Clearing needs its own passcode, so gate staff can't wipe the totals.
+        const organiser = process.env.ORGANISER_PASSCODE;
+        if (!organiser) return res.status(503).json({ error: 'Clearing not set up' });
+        if (b.organiser !== organiser) return res.status(403).json({ error: 'Wrong organiser passcode' });
         // One HSET, so every gate and the clear marker change together.
         await redis(['HSET', 'counts', ...GATES.flatMap((g) => [g, 0]), 'epoch', Date.now()]);
         return res.status(200).json(await read());
