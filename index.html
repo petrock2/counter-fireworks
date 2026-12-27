@@ -23,12 +23,25 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 #add:disabled{opacity:.4}
 #undo{background:none;border:1px solid var(--line);color:var(--text);border-radius:12px;padding:12px 18px;font-size:16px;cursor:pointer;max-width:480px;width:100%}
 #undo:disabled{opacity:.4}
-#clear{background:none;border:0;color:var(--danger);padding:12px 18px;margin-top:12px;font:inherit;font-size:15px;text-decoration:underline;cursor:pointer}
-#clear:disabled{opacity:.4}
+#manage{display:flex;flex-wrap:wrap;justify-content:center;gap:0 12px;margin-top:12px}
+#edit,#clear{background:none;border:0;color:var(--text);padding:12px 18px;font:inherit;font-size:15px;text-decoration:underline;cursor:pointer}
+#clear{color:var(--danger)}
+#edit:disabled,#clear:disabled{opacity:.4}
+#editor{box-sizing:border-box;width:calc(100% - 32px);max-width:440px;max-height:calc(100% - 32px);overflow:auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:18px}
+#editor::backdrop{background:rgba(0,0,0,.5)}
+#editor h2{margin:0 0 14px;font-size:20px}
+#editor label{display:block;font-size:13px;color:var(--muted);margin-top:16px}
+#editor input{box-sizing:border-box;width:100%;padding:12px;margin-top:8px;font:inherit;font-size:16px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;-webkit-user-select:text;user-select:text}
+#editor button{font:inherit;font-size:16px;padding:12px;border-radius:12px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
+#editor button:disabled{opacity:.4}
+#editor #addgate{width:100%;margin-top:8px;border-style:dashed}
+#editor #save{background:var(--accent);border-color:var(--accent);color:var(--accent-text);font-weight:700}
+#editor .actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+#editmsg{color:var(--danger);font-size:14px;min-height:20px;margin-top:10px}
 #gates{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:480px}
 .g{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px;text-align:center;cursor:pointer;color:var(--text);font:inherit}
 .g.sel{border-color:var(--accent)}
-.g .gn{display:block;font-size:13px;color:var(--muted)}
+.g .gn{display:block;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
 .g b{display:block;font-size:26px;font-variant-numeric:tabular-nums}
 #msg{color:var(--muted);font-size:13px;text-align:center;min-height:18px}
 </style>
@@ -42,25 +55,46 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 <button id="add" disabled>+1 Entry</button>
 <button id="undo" disabled>Undo last (−1)</button>
 <div id="msg">Connecting…</div>
-<button id="clear" disabled>Clear all gates</button>
+<div id="manage">
+  <button id="edit" disabled>Edit gates</button>
+  <button id="clear" disabled>Clear all gates</button>
+</div>
+<dialog id="editor" aria-labelledby="edittitle">
+  <form id="editform" autocomplete="off" novalidate>
+    <h2 id="edittitle">Edit gates</h2>
+    <div id="names"></div>
+    <button type="button" id="addgate">+ Add a gate</button>
+    <label>Organiser passcode<input id="orgpass" type="password" autocomplete="off"></label>
+    <div id="editmsg" role="alert"></div>
+    <div class="actions"><button type="button" id="cancel">Cancel</button><button type="submit" id="save">Save</button></div>
+  </form>
+</dialog>
 <script>
 (function(){
+  // The starting gates, used until the server sends the current list.
   var GATES=[['baird','Baird Terrace Gate'],['cowie','Cowie Bridge'],['main','Main Gate'],['ury','Ury Bridge']];
   var $=function(i){return document.getElementById(i)};
-  var totalEl=$('total'),mineEl=$('mine'),addBtn=$('add'),undoBtn=$('undo'),clearBtn=$('clear'),msg=$('msg'),gatesEl=$('gates');
+  var totalEl=$('total'),mineEl=$('mine'),addBtn=$('add'),undoBtn=$('undo'),clearBtn=$('clear'),editBtn=$('edit'),editor=$('editor'),namesEl=$('names'),editMsg=$('editmsg'),msg=$('msg'),gatesEl=$('gates');
   var server={},pending={},mine={},ready=false,sending=false,sel='main',pass='',epoch=null,writes=0;
-  GATES.forEach(function(g){server[g[0]]=0;pending[g[0]]=0;mine[g[0]]=0});
   function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
-  var sg=ls('gate');if(sg&&server.hasOwnProperty(sg))sel=sg;
-  try{var m=JSON.parse(ls('mine')||'{}');GATES.forEach(function(g){mine[g[0]]=Number(m[g[0]])||0});var p=JSON.parse(ls('pending')||'{}');GATES.forEach(function(g){pending[g[0]]=Number(p[g[0]])||0});}catch(e){}
+  function stored(k){try{return JSON.parse(ls(k)||'null')}catch(e){return null}}
+  var sm=stored('mine')||{},sp=stored('pending')||{},chips={};
+  // Show this list of gates, keeping the tallies of any gate already known.
+  function setGates(list){
+    GATES=list;chips={};gatesEl.textContent='';
+    GATES.forEach(function(g){
+      var k=g[0];
+      if(!(k in server)){server[k]=0;pending[k]=Number(sp[k])||0;mine[k]=Number(sm[k])||0}
+      var b=document.createElement('button');b.className='g';b.innerHTML='<span class="gn"></span><b>–</b>';
+      b.firstChild.textContent=g[1];
+      b.addEventListener('click',function(){sel=k;ls('gate',sel);render()});
+      gatesEl.appendChild(b);chips[k]=b;
+    });
+    if(!chips[sel])sel=chips.main?'main':GATES[0][0];
+  }
+  sel=ls('gate')||sel;
+  setGates(stored('gates')||GATES);
   pass=ls('pass')||'';epoch=ls('epoch')||null;
-  var chips={};
-  GATES.forEach(function(g){
-    var b=document.createElement('button');b.className='g';b.innerHTML='<span class="gn"></span><b>–</b>';
-    b.firstChild.textContent=g[1];
-    b.addEventListener('click',function(){sel=g[0];ls('gate',sel);render()});
-    gatesEl.appendChild(b);chips[g[0]]=b;
-  });
   function gname(k){return GATES.filter(function(g){return g[0]===k})[0][1]}
   function render(){
     var tot=0;
@@ -68,21 +102,26 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     totalEl.textContent=ready?tot:'–';
     mineEl.textContent=mine[sel];
     addBtn.textContent='+1 Entry · '+gname(sel);
-    addBtn.disabled=!ready;undoBtn.disabled=!ready||mine[sel]<=0;clearBtn.disabled=!ready;
+    addBtn.disabled=!ready;undoBtn.disabled=!ready||mine[sel]<=0;clearBtn.disabled=editBtn.disabled=!ready;
   }
   function save(){ls('mine',JSON.stringify(mine));ls('pending',JSON.stringify(pending))}
   function askPass(){var x=prompt('Enter the event passcode');if(x){pass=x.trim();ls('pass',pass);return true}return false}
   function call(body){
     return fetch('/api/count',{method:body?'POST':'GET',headers:{'x-passcode':pass,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}).then(function(r){
       if(r.status===401){ready=false;render();msg.textContent='Wrong passcode – reload to try again.';ls('pass','');throw new Error('auth')}
-      if(r.status===403||r.status===503)throw new Error(r.status===403?'organiser':'setup');if(!r.ok)throw new Error('http');return r.json()});
+      if(r.status===403||r.status===503)throw new Error(r.status===403?'organiser':'setup');
+      if(r.status===400)return r.json().then(function(j){var e=new Error('rejected');e.reason=j.error;throw e});
+      if(!r.ok)throw new Error('http');return r.json()});
   }
   // The server's epoch changes when someone clears all gates: drop this phone's own tallies too.
   function sync(j){
-    if(epoch!==null&&j.epoch!==epoch){GATES.forEach(function(g){pending[g[0]]=0;mine[g[0]]=0});save();epoch=j.epoch;ls('epoch',epoch);return true}
+    if(epoch!==null&&j.epoch!==epoch){sm={};sp={};GATES.forEach(function(g){pending[g[0]]=0;mine[g[0]]=0});save();epoch=j.epoch;ls('epoch',epoch);return true}
     epoch=j.epoch;ls('epoch',epoch);return false;
   }
-  function apply(j){GATES.forEach(function(g){server[g[0]]=j.counts[g[0]]||0});if(!ready){ready=true;msg.textContent='Live – counts update for everyone'}render()}
+  function apply(j){
+    var list=(j.gates||GATES.map(function(g){return {id:g[0],name:g[1]}})).map(function(g){return [g.id,g.name]}),txt=JSON.stringify(list);
+    if(txt!==JSON.stringify(GATES)){setGates(list);ls('gates',txt)}
+    GATES.forEach(function(g){server[g[0]]=j.counts[g[0]]||0});if(!ready){ready=true;msg.textContent='Live – counts update for everyone'}render()}
   function flush(){
     if(sending)return;
     var g=GATES.map(function(x){return x[0]}).filter(function(k){return pending[k]!==0})[0];
@@ -104,6 +143,40 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     sending=true;writes++;clearBtn.disabled=true;msg.textContent='Clearing…';
     call({clear:true,organiser:org.trim()}).then(function(j){sync(j);apply(j);msg.textContent='All gates cleared'}).catch(function(e){if(e.message!=='auth')msg.textContent=e.message==='organiser'?'Wrong organiser passcode – nothing was cleared.':e.message==='setup'?'Clearing is not set up yet – add ORGANISER_PASSCODE in Vercel and redeploy.':'Could not clear – check your connection and try again.'}).then(function(){sending=false;render();setTimeout(flush,600)});
   }
+  function addName(id,name){
+    var i=document.createElement('input');i.maxLength=40;i.value=name;i.gateId=id;i.oldName=name;
+    i.placeholder='New gate name';i.setAttribute('aria-label',id?'Name of '+name:'New gate name');
+    namesEl.appendChild(i);return i;
+  }
+  function openEditor(){
+    if(!ready)return;
+    namesEl.textContent='';editMsg.textContent='';$('orgpass').value='';
+    GATES.forEach(function(g){addName(g[0],g[1])});
+    editor.showModal();
+  }
+  function saveGates(ev){
+    ev.preventDefault();
+    var edits=[],blank=false,org=$('orgpass').value.trim();
+    [].forEach.call(namesEl.children,function(i){
+      var n=i.value.trim();
+      if(!i.gateId){if(n)edits.push({name:n})}
+      else if(!n)blank=true;
+      else if(n!==i.oldName)edits.push({id:i.gateId,name:n});
+    });
+    if(blank){editMsg.textContent='Every gate needs a name.';return}
+    if(!edits.length){editor.close();return}
+    if(!org){editMsg.textContent='Enter the organiser passcode to save.';$('orgpass').focus();return}
+    if(sending){editMsg.textContent='Still saving taps – try again in a moment.';return}
+    sending=true;writes++;$('save').disabled=true;editMsg.textContent='';
+    call({edit:edits,organiser:org}).then(function(j){if(sync(j))msg.textContent='All gates were cleared';else msg.textContent='Gates updated';apply(j);editor.close()}).catch(function(e){
+      if(e.message==='auth'){editor.close();return}
+      editMsg.textContent=e.message==='organiser'?'Wrong organiser passcode – nothing was changed.':e.message==='setup'?'Editing is not set up yet – add ORGANISER_PASSCODE in Vercel and redeploy.':e.message==='rejected'?e.reason+'.':'Could not save – check your connection and try again.';
+    }).then(function(){sending=false;$('save').disabled=false;render();setTimeout(flush,600)});
+  }
+  editBtn.addEventListener('click',openEditor);
+  $('addgate').addEventListener('click',function(){addName(null,'').focus()});
+  $('cancel').addEventListener('click',function(){editor.close()});
+  $('editform').addEventListener('submit',saveGates);
   clearBtn.addEventListener('click',clearAll);
   addBtn.addEventListener('click',function(){change(1)});
   undoBtn.addEventListener('click',function(){change(-1)});
