@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Gate Counter</title>
 <style>
-:root{--bg:#f6f5f1;--card:#fff;--text:#1d1d1b;--muted:#6b6a64;--accent:#1f7a4d;--accent-text:#fff;--line:#e2e0d8;
+:root{--bg:#f6f5f1;--card:#fff;--text:#1d1d1b;--muted:#6b6a64;--accent:#1f7a4d;--accent-text:#fff;--line:#e2e0d8;--danger:#b3261e;
 box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#151514;--card:#212120;--text:#f2f1ec;--muted:#a09f97;--accent:#3fae7a;--accent-text:#08140e;--line:#33332f}}
-:root[data-theme="dark"]{--bg:#151514;--card:#212120;--text:#f2f1ec;--muted:#a09f97;--accent:#3fae7a;--accent-text:#08140e;--line:#33332f}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--danger:#f2877f;--bg:#151514;--card:#212120;--text:#f2f1ec;--muted:#a09f97;--accent:#3fae7a;--accent-text:#08140e;--line:#33332f}}
+:root[data-theme="dark"]{--danger:#f2877f;--bg:#151514;--card:#212120;--text:#f2f1ec;--muted:#a09f97;--accent:#3fae7a;--accent-text:#08140e;--line:#33332f}
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;align-items:center;padding:16px;box-sizing:border-box;gap:14px;touch-action:manipulation;-webkit-user-select:none;user-select:none}
 .total{text-align:center;margin-top:8px}
@@ -23,6 +23,8 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 #add:disabled{opacity:.4}
 #undo{background:none;border:1px solid var(--line);color:var(--text);border-radius:12px;padding:12px 18px;font-size:16px;cursor:pointer;max-width:480px;width:100%}
 #undo:disabled{opacity:.4}
+#clear{background:none;border:0;color:var(--danger);padding:12px 18px;margin-top:12px;font:inherit;font-size:15px;text-decoration:underline;cursor:pointer}
+#clear:disabled{opacity:.4}
 #gates{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:480px}
 .g{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px;text-align:center;cursor:pointer;color:var(--text);font:inherit}
 .g.sel{border-color:var(--accent)}
@@ -40,17 +42,18 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 <button id="add" disabled>+1 Entry</button>
 <button id="undo" disabled>Undo last (−1)</button>
 <div id="msg">Connecting…</div>
+<button id="clear" disabled>Clear all gates</button>
 <script>
 (function(){
   var GATES=[['baird','Baird Terrace Gate'],['cowie','Cowie Bridge'],['main','Main Gate'],['ury','Ury Bridge']];
   var $=function(i){return document.getElementById(i)};
-  var totalEl=$('total'),mineEl=$('mine'),addBtn=$('add'),undoBtn=$('undo'),msg=$('msg'),gatesEl=$('gates');
-  var server={},pending={},mine={},ready=false,sending=false,sel='main',pass='';
+  var totalEl=$('total'),mineEl=$('mine'),addBtn=$('add'),undoBtn=$('undo'),clearBtn=$('clear'),msg=$('msg'),gatesEl=$('gates');
+  var server={},pending={},mine={},ready=false,sending=false,sel='main',pass='',epoch=null,writes=0;
   GATES.forEach(function(g){server[g[0]]=0;pending[g[0]]=0;mine[g[0]]=0});
   function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
   var sg=ls('gate');if(sg&&server.hasOwnProperty(sg))sel=sg;
   try{var m=JSON.parse(ls('mine')||'{}');GATES.forEach(function(g){mine[g[0]]=Number(m[g[0]])||0});var p=JSON.parse(ls('pending')||'{}');GATES.forEach(function(g){pending[g[0]]=Number(p[g[0]])||0});}catch(e){}
-  pass=ls('pass')||'';
+  pass=ls('pass')||'';epoch=ls('epoch')||null;
   var chips={};
   GATES.forEach(function(g){
     var b=document.createElement('button');b.className='g';b.innerHTML='<span class="gn"></span><b>–</b>';
@@ -65,7 +68,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     totalEl.textContent=ready?tot:'–';
     mineEl.textContent=mine[sel];
     addBtn.textContent='+1 Entry · '+gname(sel);
-    addBtn.disabled=!ready;undoBtn.disabled=!ready||mine[sel]<=0;
+    addBtn.disabled=!ready;undoBtn.disabled=!ready||mine[sel]<=0;clearBtn.disabled=!ready;
   }
   function save(){ls('mine',JSON.stringify(mine));ls('pending',JSON.stringify(pending))}
   function askPass(){var x=prompt('Enter the event passcode');if(x){pass=x.trim();ls('pass',pass);return true}return false}
@@ -74,22 +77,36 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
       if(r.status===401){ready=false;render();msg.textContent='Wrong passcode – reload to try again.';ls('pass','');throw new Error('auth')}
       if(!r.ok)throw new Error('http');return r.json()});
   }
+  // The server's epoch changes when someone clears all gates: drop this phone's own tallies too.
+  function sync(j){
+    if(epoch!==null&&j.epoch!==epoch){GATES.forEach(function(g){pending[g[0]]=0;mine[g[0]]=0});save();epoch=j.epoch;ls('epoch',epoch);return true}
+    epoch=j.epoch;ls('epoch',epoch);return false;
+  }
   function apply(j){GATES.forEach(function(g){server[g[0]]=j.counts[g[0]]||0});if(!ready){ready=true;msg.textContent='Live – counts update for everyone'}render()}
   function flush(){
     if(sending)return;
     var g=GATES.map(function(x){return x[0]}).filter(function(k){return pending[k]!==0})[0];
     if(!g){return}
-    sending=true;var d=pending[g];
-    call({gate:g,delta:d}).then(function(j){pending[g]-=d;save();apply(j);msg.textContent='Synced'}).catch(function(e){if(e.message!=='auth')msg.textContent='Offline – taps saved, will retry…'}).then(function(){sending=false;setTimeout(flush,600)});
+    sending=true;writes++;var d=pending[g];
+    call({gate:g,delta:d,epoch:epoch}).then(function(j){var cleared=sync(j);if(!cleared){pending[g]-=d;save()}apply(j);msg.textContent=cleared?'All gates were cleared':'Synced'}).catch(function(e){if(e.message!=='auth')msg.textContent='Offline – taps saved, will retry…'}).then(function(){sending=false;setTimeout(flush,600)});
   }
   function change(d){
     if(!ready)return;if(d<0&&mine[sel]<=0)return;
     mine[sel]+=d;pending[sel]+=d;save();render();flush();
     if(navigator.vibrate)try{navigator.vibrate(15)}catch(e){}
   }
+  function clearAll(){
+    if(!ready)return;
+    if(sending){msg.textContent='Still saving taps – try again in a moment.';return}
+    if(!confirm('Clear all gates? This sets every gate to 0 for everyone and cannot be undone.'))return;
+    if(sending){msg.textContent='Still saving taps – try again in a moment.';return}
+    sending=true;writes++;clearBtn.disabled=true;msg.textContent='Clearing…';
+    call({clear:true}).then(function(j){sync(j);apply(j);msg.textContent='All gates cleared'}).catch(function(e){if(e.message!=='auth')msg.textContent='Could not clear – check your connection and try again.'}).then(function(){sending=false;render();setTimeout(flush,600)});
+  }
+  clearBtn.addEventListener('click',clearAll);
   addBtn.addEventListener('click',function(){change(1)});
   undoBtn.addEventListener('click',function(){change(-1)});
-  function poll(){if(!pass)return;if(!sending)call().then(apply).catch(function(){if(ready)msg.textContent='Connection lost – retrying…'})}
+  function poll(){if(!pass)return;var w=writes;if(!sending)call().then(function(j){if(w!==writes)return;if(sync(j))msg.textContent='All gates were cleared';apply(j)}).catch(function(){if(ready)msg.textContent='Connection lost – retrying…'})}
   render();
   if(!pass&&!askPass()){msg.textContent='Passcode needed – reload the page.'}
   else{poll();setInterval(poll,3000);flush()}
