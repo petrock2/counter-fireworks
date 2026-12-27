@@ -107,6 +107,11 @@ module.exports = async (req, res) => {
         await redis(['HSET', 'counts', ...gates.flatMap((g) => [g.id, 0]), 'epoch', Date.now()]);
         return res.status(200).json(await read());
       }
+      if (b.check === true) {
+        // Lets the page check the organiser passcode before it opens the Edit gates screen.
+        if (!organiserOk(b, res)) return;
+        return res.status(200).json(await read());
+      }
       if (b.edit !== undefined) {
         if (!organiserOk(b, res)) return;
         return await editGates(b.edit, res);

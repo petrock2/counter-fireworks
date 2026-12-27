@@ -30,6 +30,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 #editor{box-sizing:border-box;width:calc(100% - 32px);max-width:440px;max-height:calc(100% - 32px);overflow:auto;background:var(--card);color:var(--text);border:1px solid var(--line);border-radius:18px;padding:18px}
 #editor::backdrop{background:rgba(0,0,0,.5)}
 #editor h2{margin:0 0 14px;font-size:20px}
+#editor [hidden]{display:none}
 #editor label{display:block;font-size:13px;color:var(--muted);margin-top:16px}
 #editor input{box-sizing:border-box;width:100%;padding:12px;margin-top:8px;font:inherit;font-size:16px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;-webkit-user-select:text;user-select:text}
 #editor .gate{display:flex;flex-wrap:wrap;gap:0 8px;margin-top:8px}
@@ -69,9 +70,8 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 <dialog id="editor" aria-labelledby="edittitle">
   <form id="editform" autocomplete="off" novalidate>
     <h2 id="edittitle">Edit gates</h2>
-    <div id="names"></div>
-    <button type="button" id="addgate">+ Add a gate</button>
-    <label>Organiser passcode<input id="orgpass" type="password" autocomplete="off"></label>
+    <div id="gatestep"><div id="names"></div><button type="button" id="addgate">+ Add a gate</button></div>
+    <label id="passstep">Organiser passcode<input id="orgpass" type="password" autocomplete="off"></label>
     <div id="editmsg" role="alert"></div>
     <div class="actions"><button type="button" id="cancel">Cancel</button><button type="submit" id="save">Save</button></div>
   </form>
@@ -82,7 +82,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
   var GATES=[['baird','Baird Terrace Gate'],['cowie','Cowie Bridge'],['main','Main Gate'],['ury','Ury Bridge']];
   var $=function(i){return document.getElementById(i)};
   var totalEl=$('total'),mineEl=$('mine'),addBtn=$('add'),undoBtn=$('undo'),clearBtn=$('clear'),editBtn=$('edit'),editor=$('editor'),namesEl=$('names'),editMsg=$('editmsg'),msg=$('msg'),gatesEl=$('gates');
-  var server={},pending={},mine={},ready=false,sending=false,sel='main',pass='',epoch=null,writes=0;
+  var server={},pending={},mine={},ready=false,sending=false,sel='main',pass='',epoch=null,writes=0,org='';
   function ls(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
   function stored(k){try{return JSON.parse(ls(k)||'null')}catch(e){return null}}
   var sm=stored('mine')||{},sp=stored('pending')||{},chips={};
@@ -166,15 +166,37 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     row.appendChild(i);row.appendChild(del);row.appendChild(note);
     namesEl.appendChild(row);return i;
   }
+  // Two steps: the organiser passcode is checked first, and only then are the gates shown.
+  function showStep(unlocked){
+    $('passstep').hidden=unlocked;$('gatestep').hidden=!unlocked;
+    $('save').textContent=unlocked?'Save':'Continue';editMsg.textContent='';
+  }
   function openEditor(){
     if(!ready)return;
-    namesEl.textContent='';editMsg.textContent='';$('orgpass').value='';
-    GATES.forEach(function(g){addName(g[0],g[1])});
-    editor.showModal();
+    showStep(false);editor.showModal();$('orgpass').focus();
   }
-  function saveGates(ev){
-    ev.preventDefault();
-    var edits=[],blank=false,org=$('orgpass').value.trim();
+  // Send an organiser request from the dialog, showing any problem in it.
+  function organiserCall(body,done){
+    if(sending){editMsg.textContent='Still saving taps – try again in a moment.';return}
+    sending=true;writes++;$('save').disabled=true;editMsg.textContent='';
+    call(body).then(function(j){var cleared=sync(j);apply(j);if(cleared)msg.textContent='All gates were cleared';done(cleared)}).catch(function(e){
+      if(e.message==='auth'){editor.close();return}
+      editMsg.textContent=e.message==='organiser'?'Wrong organiser passcode.':e.message==='setup'?'Editing is not set up yet – add ORGANISER_PASSCODE in Vercel and redeploy.':e.message==='rejected'?e.reason+'.':'Could not connect – check your connection and try again.';
+    }).then(function(){sending=false;$('save').disabled=false;render();setTimeout(flush,600)});
+  }
+  function unlock(){
+    var x=$('orgpass').value.trim();
+    if(!x){editMsg.textContent='Enter the organiser passcode.';return}
+    organiserCall({check:true,organiser:x},function(){
+      if(!editor.open)return;
+      org=x;$('orgpass').value='';namesEl.textContent='';
+      GATES.forEach(function(g){addName(g[0],g[1])});
+      showStep(true);
+    });
+  }
+  function submitEditor(ev){ev.preventDefault();if(org)saveGates();else unlock()}
+  function saveGates(){
+    var edits=[],blank=false;
     [].forEach.call(namesEl.querySelectorAll('input'),function(i){
       var n=i.value.trim();
       if(!i.gateId){if(n)edits.push({name:n})}
@@ -184,18 +206,14 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     });
     if(blank){editMsg.textContent='Every gate needs a name.';return}
     if(!edits.length){editor.close();return}
-    if(!org){editMsg.textContent='Enter the organiser passcode to save.';$('orgpass').focus();return}
-    if(sending){editMsg.textContent='Still saving taps – try again in a moment.';return}
-    sending=true;writes++;$('save').disabled=true;editMsg.textContent='';
-    call({edit:edits,organiser:org}).then(function(j){if(sync(j))msg.textContent='All gates were cleared';else msg.textContent='Gates updated';apply(j);editor.close()}).catch(function(e){
-      if(e.message==='auth'){editor.close();return}
-      editMsg.textContent=e.message==='organiser'?'Wrong organiser passcode – nothing was changed.':e.message==='setup'?'Editing is not set up yet – add ORGANISER_PASSCODE in Vercel and redeploy.':e.message==='rejected'?e.reason+'.':'Could not save – check your connection and try again.';
-    }).then(function(){sending=false;$('save').disabled=false;render();setTimeout(flush,600)});
+    organiserCall({edit:edits,organiser:org},function(cleared){if(!cleared)msg.textContent='Gates updated';editor.close()});
   }
   editBtn.addEventListener('click',openEditor);
   $('addgate').addEventListener('click',function(){addName(null,'').focus()});
   $('cancel').addEventListener('click',function(){editor.close()});
-  $('editform').addEventListener('submit',saveGates);
+  $('editform').addEventListener('submit',submitEditor);
+  // Forget the passcode whenever the dialog closes, so it is asked for every time.
+  editor.addEventListener('close',function(){org='';$('orgpass').value='';namesEl.textContent=''});
   clearBtn.addEventListener('click',clearAll);
   addBtn.addEventListener('click',function(){change(1)});
   undoBtn.addEventListener('click',function(){change(-1)});
