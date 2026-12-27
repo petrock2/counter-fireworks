@@ -1,6 +1,7 @@
 // Vercel serverless function: shared gate counts stored in Upstash Redis.
 // Everything lives in one hash, `counts`: a field per gate id with its count, `epoch`,
-// and `name:<id>` for each gate that was renamed or added in the app.
+// `name:<id>` for each gate that was renamed or added in the app, and `gone:<id>` for each
+// deleted gate. A deleted gate's count stays in the hash but is no longer shown or totalled.
 const DEFAULT_GATES = { baird: 'Baird Terrace Gate', cowie: 'Cowie Bridge', main: 'Main Gate', ury: 'Ury Bridge' };
 const MAX_GATES = 20;
 const MAX_NAME = 40;
@@ -32,7 +33,7 @@ async function read() {
     .map((k) => k.slice(5))
     .filter((id) => !Object.hasOwn(DEFAULT_GATES, id))
     .sort();
-  const gates = [...Object.keys(DEFAULT_GATES), ...added].map((id) => ({
+  const gates = [...Object.keys(DEFAULT_GATES), ...added].filter((id) => !all['gone:' + id]).map((id) => ({
     id,
     name: String(all['name:' + id] || DEFAULT_GATES[id]),
   }));
@@ -51,14 +52,21 @@ function organiserOk(b, res) {
   return false;
 }
 
-// edits: [{ id, name }] renames a gate, [{ name }] adds one. All are saved together or not at all.
+// edits: [{ id, name }] renames a gate, [{ name }] adds one, [{ id, remove: true }] deletes one.
+// All are saved together or not at all.
 async function editGates(edits, res) {
-  const { gates } = await read();
+  let { gates } = await read();
   const fields = [];
-  if (!Array.isArray(edits) || !edits.length || edits.length > MAX_GATES) {
+  if (!Array.isArray(edits) || !edits.length || edits.length > 2 * MAX_GATES) {
     return res.status(400).json({ error: 'Bad request' });
   }
   for (const [i, e] of edits.entries()) {
+    if (e && e.remove === true) {
+      if (!gates.some((g) => g.id === e.id)) return res.status(400).json({ error: 'That gate no longer exists' });
+      gates = gates.filter((g) => g.id !== e.id);
+      fields.push('gone:' + e.id, 1);
+      continue;
+    }
     const name = e && typeof e.name === 'string' ? e.name.trim().replace(/\s+/g, ' ') : '';
     if (!name || name.length > MAX_NAME) {
       return res.status(400).json({ error: 'Gate names must be 1 to ' + MAX_NAME + ' characters' });
@@ -75,6 +83,7 @@ async function editGates(edits, res) {
     }
     fields.push('name:' + id, name);
   }
+  if (!gates.length) return res.status(400).json({ error: 'Keep at least one gate' });
   if (gates.length > MAX_GATES) return res.status(400).json({ error: 'You can have up to ' + MAX_GATES + ' gates' });
   if (new Set(gates.map((g) => g.name.toLowerCase())).size < gates.length) {
     return res.status(400).json({ error: 'Two gates have the same name' });
@@ -106,8 +115,10 @@ module.exports = async (req, res) => {
       if (typeof b.gate !== 'string' || !Number.isInteger(d) || Math.abs(d) > 50) {
         return res.status(400).json({ error: 'Bad request' });
       }
-      const [epoch, name] = await redis(['HMGET', 'counts', 'epoch', 'name:' + b.gate]);
+      const [epoch, name, gone] = await redis(['HMGET', 'counts', 'epoch', 'name:' + b.gate, 'gone:' + b.gate]);
       if (!name && !Object.hasOwn(DEFAULT_GATES, b.gate)) return res.status(400).json({ error: 'Unknown gate' });
+      // Taps for a gate that was just deleted are dropped, so the phone doesn't keep retrying them.
+      if (gone) return res.status(200).json(await read());
       // Taps a phone saved before the last clear must not come back after it.
       if (b.epoch != null && String(b.epoch) !== String(epoch || '0')) {
         return res.status(200).json(await read());

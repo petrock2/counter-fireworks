@@ -32,6 +32,13 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
 #editor h2{margin:0 0 14px;font-size:20px}
 #editor label{display:block;font-size:13px;color:var(--muted);margin-top:16px}
 #editor input{box-sizing:border-box;width:100%;padding:12px;margin-top:8px;font:inherit;font-size:16px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;-webkit-user-select:text;user-select:text}
+#editor .gate{display:flex;flex-wrap:wrap;gap:0 8px;margin-top:8px}
+#editor .gate input{flex:1;width:auto;min-width:0;margin:0}
+#editor .gate p{flex-basis:100%;margin:6px 0 4px;color:var(--danger);font-size:13px}
+#editor .gate p:empty{display:none}
+#editor .gate button{min-width:84px;color:var(--danger)}
+#editor .gate.gone input{text-decoration:line-through;opacity:.5}
+#editor .gate.gone button{color:var(--text)}
 #editor button{font:inherit;font-size:16px;padding:12px;border-radius:12px;border:1px solid var(--line);background:none;color:var(--text);cursor:pointer}
 #editor button:disabled{opacity:.4}
 #editor #addgate{width:100%;margin-top:8px;border-style:dashed}
@@ -90,7 +97,8 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
       b.addEventListener('click',function(){sel=k;ls('gate',sel);render()});
       gatesEl.appendChild(b);chips[k]=b;
     });
-    if(!chips[sel])sel=chips.main?'main':GATES[0][0];
+    // If this phone's gate was deleted, make staff choose rather than count at the wrong one.
+    if(!chips[sel])sel='';
   }
   sel=ls('gate')||sel;
   setGates(stored('gates')||GATES);
@@ -100,9 +108,9 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     var tot=0;
     GATES.forEach(function(g){var k=g[0],v=server[k]+pending[k];tot+=v;chips[k].lastChild.textContent=ready?v:'–';chips[k].className='g'+(k===sel?' sel':'')});
     totalEl.textContent=ready?tot:'–';
-    mineEl.textContent=mine[sel];
-    addBtn.textContent='+1 Entry · '+gname(sel);
-    addBtn.disabled=!ready;undoBtn.disabled=!ready||mine[sel]<=0;clearBtn.disabled=editBtn.disabled=!ready;
+    mineEl.textContent=sel?mine[sel]:0;
+    addBtn.textContent=sel?'+1 Entry · '+gname(sel):'Choose a gate above';
+    addBtn.disabled=!ready||!sel;undoBtn.disabled=!ready||!sel||mine[sel]<=0;clearBtn.disabled=editBtn.disabled=!ready;
   }
   function save(){ls('mine',JSON.stringify(mine));ls('pending',JSON.stringify(pending))}
   function askPass(){var x=prompt('Enter the event passcode');if(x){pass=x.trim();ls('pass',pass);return true}return false}
@@ -130,7 +138,7 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     call({gate:g,delta:d,epoch:epoch}).then(function(j){var cleared=sync(j);if(!cleared){pending[g]-=d;save()}apply(j);msg.textContent=cleared?'All gates were cleared':'Synced'}).catch(function(e){if(e.message!=='auth')msg.textContent='Offline – taps saved, will retry…'}).then(function(){sending=false;setTimeout(flush,600)});
   }
   function change(d){
-    if(!ready)return;if(d<0&&mine[sel]<=0)return;
+    if(!ready||!sel)return;if(d<0&&mine[sel]<=0)return;
     mine[sel]+=d;pending[sel]+=d;save();render();flush();
     if(navigator.vibrate)try{navigator.vibrate(15)}catch(e){}
   }
@@ -144,9 +152,19 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
     call({clear:true,organiser:org.trim()}).then(function(j){sync(j);apply(j);msg.textContent='All gates cleared'}).catch(function(e){if(e.message!=='auth')msg.textContent=e.message==='organiser'?'Wrong organiser passcode – nothing was cleared.':e.message==='setup'?'Clearing is not set up yet – add ORGANISER_PASSCODE in Vercel and redeploy.':'Could not clear – check your connection and try again.'}).then(function(){sending=false;render();setTimeout(flush,600)});
   }
   function addName(id,name){
-    var i=document.createElement('input');i.maxLength=40;i.value=name;i.gateId=id;i.oldName=name;
+    var row=document.createElement('div'),i=document.createElement('input'),del=document.createElement('button'),note=document.createElement('p');
+    row.className='gate';i.maxLength=40;i.value=name;i.gateId=id;i.oldName=name;
     i.placeholder='New gate name';i.setAttribute('aria-label',id?'Name of '+name:'New gate name');
-    namesEl.appendChild(i);return i;
+    del.type='button';del.textContent='Delete';del.setAttribute('aria-label','Delete '+(name||'new gate'));
+    del.addEventListener('click',function(){
+      if(!id){row.remove();return}
+      var gone=i.disabled=!i.disabled,n=server[id]+pending[id];
+      row.className='gate'+(gone?' gone':'');
+      del.textContent=gone?'Keep':'Delete';del.setAttribute('aria-label',(gone?'Keep ':'Delete ')+name);
+      note.textContent=gone?'Will be deleted when you save.'+(n?' Its '+n+(n===1?' entry':' entries')+' will come off the total.':''):'';
+    });
+    row.appendChild(i);row.appendChild(del);row.appendChild(note);
+    namesEl.appendChild(row);return i;
   }
   function openEditor(){
     if(!ready)return;
@@ -157,9 +175,10 @@ body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,
   function saveGates(ev){
     ev.preventDefault();
     var edits=[],blank=false,org=$('orgpass').value.trim();
-    [].forEach.call(namesEl.children,function(i){
+    [].forEach.call(namesEl.querySelectorAll('input'),function(i){
       var n=i.value.trim();
       if(!i.gateId){if(n)edits.push({name:n})}
+      else if(i.disabled)edits.push({id:i.gateId,remove:true});
       else if(!n)blank=true;
       else if(n!==i.oldName)edits.push({id:i.gateId,name:n});
     });
